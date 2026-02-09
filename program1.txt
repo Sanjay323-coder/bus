@@ -1,0 +1,118 @@
+#define BLYNK_TEMPLATE_ID "YourTemplateID"
+#define BLYNK_DEVICE_NAME "BusBayRFID"
+#define BLYNK_AUTH_TOKEN "YourAuthToken"
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+#include <SPI.h>
+#include <MFRC522.h>
+
+char auth[] = BLYNK_AUTH_TOKEN;
+char ssid[] = "YourWiFiSSID";
+char pass[] = "YourWiFiPassword";
+
+// RFID setup
+#define SS_PIN D2
+#define RST_PIN D1
+MFRC522 mfrc522(SS_PIN, RST_PIN);
+
+// Ultrasonic pins
+#define TRIG D5
+#define ECHO D6
+
+// LEDs
+#define RED_LED D3
+#define GREEN_LED D4
+
+bool bayOccupied = false;
+String currentBusID = "";
+
+void setup() {
+  Serial.begin(9600);
+  Blynk.begin(auth, ssid, pass);
+
+  SPI.begin();
+  mfrc522.PCD_Init();
+
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+
+  digitalWrite(GREEN_LED, HIGH);
+  digitalWrite(RED_LED, LOW);
+}
+
+void loop() {
+  Blynk.run();
+
+  int distance = getDistance();
+  Serial.print("Distance: "); Serial.println(distance);
+
+  if (distance < 30 && !bayOccupied) {
+    Serial.println("Bus Detected. Awaiting RFID...");
+    waitForRFID();
+  }
+
+  if (distance > 80 && bayOccupied) {
+    bayOccupied = false;
+    currentBusID = "";
+    updateStatus("Free");
+    digitalWrite(RED_LED, LOW);
+    digitalWrite(GREEN_LED, HIGH);
+  }
+
+  delay(1000);
+}
+
+void waitForRFID() {
+  unsigned long startTime = millis();
+  while (millis() - startTime < 10000) { // 10-second RFID wait
+    if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
+      String rfidTag = "";
+      for (byte i = 0; i < mfrc522.uid.size; i++) {
+        rfidTag += String(mfrc522.uid.uidByte[i], HEX);
+      }
+
+      Serial.println("RFID Tag: " + rfidTag);
+
+      if (isAuthorized(rfidTag)) {
+        currentBusID = rfidTag;
+        bayOccupied = true;
+        digitalWrite(GREEN_LED, LOW);
+        digitalWrite(RED_LED, HIGH);
+        updateStatus("Bus ID: " + rfidTag);
+      } else {
+        Serial.println("Unauthorized Tag!");
+        Blynk.virtualWrite(V3, "Unauthorized: " + rfidTag);
+      }
+
+      mfrc522.PICC_HaltA();
+      break;
+    }
+  }
+}
+
+bool isAuthorized(String tag) {
+  // Add valid bus IDs here (hex lowercase)
+  String validTags[] = {"a1b2c3d4", "11223344", "abcdef01"};
+  for (int i = 0; i < 3; i++) {
+    if (tag == validTags[i]) return true;
+  }
+  return false;
+}
+
+int getDistance() {
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+  long duration = pulseIn(ECHO, HIGH);
+  return duration * 0.034 / 2;
+}
+
+void updateStatus(String status) {
+  Blynk.virtualWrite(V1, status);
+  Serial.println("Status: " + status);
+}
